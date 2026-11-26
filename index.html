@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<title>NEON BUGS - Protótipo Funcional</title>
+<style>
+    @import url('https://fonts.googleapis.com/css2?family=Share+Tech+Mono&display=swap');
+    
+    body {
+        margin: 0;
+        background-color: #050505;
+        background-image: radial-gradient(circle at 50% 50%, #111 0%, #000 100%);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        height: 100vh;
+        font-family: 'Share Tech Mono', monospace;
+        color: #0f0;
+        overflow: hidden;
+    }
+    canvas {
+        border: 2px solid #0f0;
+        box-shadow: 0 0 20px rgba(0, 255, 0, 0.3), inset 0 0 20px rgba(0, 255, 0, 0.1);
+        border-radius: 4px;
+        background: #000;
+    }
+    #hud {
+        display: flex;
+        justify-content: space-between;
+        width: 800px;
+        margin-top: 15px;
+        font-size: 22px;
+        text-transform: uppercase;
+        letter-spacing: 2px;
+        text-shadow: 0 0 5px #0f0;
+    }
+    #msg {
+        margin-top: 10px;
+        font-size: 18px;
+        color: #f0f;
+        text-shadow: 0 0 5px #f0f;
+        height: 20px;
+        transition: all 0.3s;
+    }
+    .destaque { color: #fff; font-weight: bold; }
+</style>
+</head>
+<body>
+
+<canvas id="game" width="800" height="500"></canvas>
+<div id="hud">
+    <span>SETOR: <span id="ui-fase" class="destaque">1</span></span>
+    <span>FRAGMENTOS: <span id="ui-dados" class="destaque">0/0</span></span>
+    <span>INTEGRIDADE: <span id="ui-vidas" class="destaque">3</span></span>
+</div>
+<div id="msg">Use as setas ou WASD para mover. ESPAÇO para pular.</div>
+
+<script>
+// ================= CONFIGURAÇÕES GERAIS =================
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+// Física
+const GRAVIDADE = 0.6;
+const FORCA_PULO = -11;
+const VELOCIDADE = 5.5;
+
+// Estado Global
+let teclas = {};
+let estadoJogo = 'jogando'; // 'jogando', 'transicao', 'gameover', 'vitoria'
+let faseAtual = 0;
+let vidas = 3;
+let transicaoTimer = 0;
+
+// ================= CLASSES (POO) =================
+class Entidade {
+    constructor(x, y, w, h) {
+        this.x = x; this.y = y; this.w = w; this.h = h;
+        this.vx = 0; this.vy = 0;
+    }
+    colide(outra) {
+        return this.x < outra.x + outra.w && this.x + this.w > outra.x &&
+               this.y < outra.y + outra.h && this.y + this.h > outra.y;
+    }
+}
+
+class Jogador extends Entidade {
+    constructor(x, y) {
+        super(x, y, 24, 28);
+        this.cor = '#00ffcc'; // Ciano brilhante
+        this.pulosMax = 1;
+        this.pulosRestantes = 1;
+        this.noChao = false;
+        this.olhandoPara = 1; // 1 = direita, -1 = esquerda
+        this.rastro = []; // Para efeito de partículas
+    }
+
+    atualizar(paredes, fase) {
+        this.pulosMax = fase >= 2 ? 2 : 1; // Pulo duplo a partir da fase 3
+
+        // Movimento Horizontal
+        if (teclas['ArrowLeft'] || teclas['KeyA']) { this.vx = -VELOCIDADE; this.olhandoPara = -1; }
+        else if (teclas['ArrowRight'] || teclas['KeyD']) { this.vx = VELOCIDADE; this.olhandoPara = 1; }
+        else { this.vx *= 0.8; if(Math.abs(this.vx) < 0.1) this.vx = 0; }
+
+        // Pulo (com prevenção de repetição ao segurar tecla)
+        let pulou = false;
+        if ((teclas['Space'] || teclas['ArrowUp'] || teclas['KeyW']) && this.pulosRestantes > 0 && !this.jaPulou) {
+            this.vy = FORCA_PULO;
+            this.pulosRestantes--;
+            this.jaPulou = true;
+            pulou = true;
+        }
+        if (!teclas['Space'] && !teclas['ArrowUp'] && !teclas['KeyW']) this.jaPulou = false;
+
+        this.vy += GRAVIDADE;
+
+        // Colisão X
+        this.x += this.vx;
+        for (let p of paredes) {
+            if (this.colide(p)) {
+                if (this.vx > 0) this.x = p.x - this.w;
+                if (this.vx < 0) this.x = p.x + p.w;
+                this.vx = 0;
+            }
+        }
+
+        // Colisão Y
+        this.noChao = false;
+        this.y += this.vy;
+        for (let p of paredes) {
+            if (this.colide(p)) {
+                if (this.vy > 0) {
+                    this.y = p.y - this.h; this.vy = 0;
+                    this.noChao = true; this.pulosRestantes = this.pulosMax;
+                } else if (this.vy < 0) {
+                    this.y = p.y + p.h; this.vy = 0;
+                }
+            }
+        }
+
+        // Limites da tela
+        if (this.x < 0) this.x = 0;
+        if (this.x + this.w > W) this.x = W - this.w;
+        if (this.y > H) { this.y = H; this.vy = 0; this.noChao = true; this.pulosRestantes = this.pulosMax; }
+
+        // Rastro de partículas
+        if (Math.abs(this.vx) > 1 || !this.noChao) {
+            this.rastro.push({x: this.x + this.w/2, y: this.y + this.h, alpha: 1});
+        }
+        for (let i = this.rastro.length - 1; i >= 0; i--) {
+            this.rastro[i].alpha -= 0.05;
+            if (this.rastro[i].alpha <= 0) this.rastro.splice(i, 1);
+        }
+    }
+
+    desenhar() {
+        // Desenhar rastro
+        for (let r of this.rastro) {
+            ctx.fillStyle = `rgba(0, 255, 204, ${r.alpha * 0.5})`;
+            ctx.beginPath(); ctx.arc(r.x, r.y, 4, 0, Math.PI * 2); ctx.fill();
+        }
+
+        // Corpo
+        ctx.shadowColor = this.cor;
+        ctx.shadowBlur = 15;
+        ctx.fillStyle = this.cor;
+        // Formato do "Debugger" (cabeça redonda, corpo reto)
+        ctx.beginPath();
+        ctx.roundRect(this.x, this.y, this.w, this.h, [10, 10, 2, 2]);
+        ctx.fill();
+
+        // Olhos
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = '#000';
+        let eyeX = this.olhandoPara === 1 ? this.x + 12 : this.x + 6;
+        ctx.fillRect(eyeX, this.y + 8, 6, 6);
+    }
+}
+
+class Inimigo extends Entidade {
+    constructor(x, y, tipo, minX, maxX) {
+        super(x, y, 26, 26);
+        this.tipo = tipo; // 'patrulha' ou 'perseguidor'
+        this.minX = minX; this.maxX = maxX;
+        this.dir = 1;
+        this.cor = tipo === 'perseguidor' ? '#ff0055' : '#ffaa00'; // Rosa vs Laranja
+        this.angulo = 0;
+    }
+
+    atualizar(jogador) {
+        this.angulo += 0.1;
+        
+        if (this.tipo === 'patrulha') {
+            this.x += this.dir * 2.5;
+            if (this.x <= this.minX || this.x + this.w >= this.maxX) this.dir *= -1;
+        } else if (this.tipo === 'perseguidor') {
+            // Persegue o jogador lentamente no eixo X
+            if (this.x < jogador.x) this.x += 1.5;
+            else if (this.x > jogador.x) this.x -= 1.5;
+        }
+    }
+
+    desenhar() {
+        ctx.shadowColor = this.cor;
+        ctx.shadowBlur = 15;
+        ctx.fillStyle = this.cor;
+        
+        ctx.save();
+        ctx.translate(this.x + this.w/2, this.y + this.h/2);
+        ctx.rotate(this.angulo); // Rotação contínua (animação básica)
+        
+        // Desenho de um "Bug" (Losango/Estrela)
+        ctx.beginPath();
+        ctx.moveTo(0, -this.h/2); ctx.lineTo(this.w/2, 0);
+        ctx.lineTo(0, this.h/2); ctx.lineTo(-this.w/2, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+    }
+}
+
+class Cristal extends Entidade {
+    constructor(x, y) {
+        super(x, y, 16, 16);
+        this.coletado = false;
+    }
+    desenhar(tempo) {
+        if (this.coletado) return;
+        let off = Math.sin(tempo / 150) * 4;
+        ctx.shadowColor = '#00ffff';
+        ctx.shadowBlur = 15;
+        ctx.fillStyle = '#00ffff';
+        ctx.beginPath();
+        ctx.arc(this.x + 8, this.y + 8 + off, 6, 0, Math.PI * 2);
+        ctx.fill();
+        // Núcleo do cristal
+        ctx.fillStyle = '#fff';
+        ctx.beginPath();
+        ctx.arc(this.x + 8, this.y + 8 + off, 2, 0, Math.PI * 2);
+        ctx.fill();
+    }
+}
+
+// ================= CONSTRUÇÃO DAS 5 FASES =================
+const fases = [
+    { // Fase 1: Boot Sector
+        nome: "1 - Boot Sector", corFundo: "#001100",
+        paredes: [
+            {x:0,y:460,w:800,h:40},{x:0,y:0,w:20,h:500},{x:780,y:0,w:20,h:500},
+            {x:200,y:360,w:150,h:20},{x:450,y:260,w:150,h:20}
+        ],
+        cristais: [{x:250,y:300},{x:500,y:200},{x:100,y:150}],
+        inimigos: [{x:300,y:400,tipo:'patrulha',min:250,max:550}],
+        saida: {x:380, y:60, w:40, h:60}, spawn: {x:50, y:400}
+    },
+    { // Fase 2: Memória RAM
+        nome: "2 - Memória RAM", corFundo: "#110022",
+        paredes: [
+            {x:0,y:460,w:800,h:40},{x:0,y:0,w:20,h:500},{x:780,y:0,w:20,h:500},
+            {x:150,y:380,w:200,h:20},{x:450,y:380,w:200,h:20},
+            {x:300,y:260,w:200,h:20}
+        ],
+        cristais: [{x:200,y:330},{x:550,y:330},{x:400,y:200}],
+        inimigos: [
+            {x:400,y:330,tipo:'patrulha',min:300,max:500},
+            {x:600,y:200,tipo:'perseguidor'}
+        ],
+        saida: {x:380, y:60, w:40, h:60}, spawn: {x:50, y:400}
+    },
+    { // Fase 3: Cache L3 (Desbloqueia Pulo Duplo)
+        nome: "3 - Cache L3", corFundo: "#001122",
+        paredes: [
+            {x:0,y:460,w:800,h:40},{x:0,y:0,w:20,h:500},{x:780,y:0,w:20,h:500},
+            {x:100,y:360,w:100,h:20},{x:300,y:360,w:100,h:20},{x:500,y:360,w:100,h:20},
+            {x:200,y:220,w:400,h:20}
+        ],
+        cristais: [{x:250,y:160},{x:550,y:160},{x:150,y:300},{x:650,y:300}],
+        inimigos: [
+            {x:300,y:300,tipo:'patrulha',min:100,max:600},
+            {x:400,y:400,tipo:'perseguidor'}
+        ],
+        saida: {x:380, y:60, w:40, h:60}, spawn: {x:50, y:400}
+    },
+    { // Fase 4: Kernel
+        nome: "4 - Kernel", corFundo: "#220000",
+        paredes: [
+            {x:0,y:460,w:800,h:40},{x:0,y:0,w:20,h:500},{x:780,y:0,w:20,h:500},
+            {x:150,y:340,w:150,h:20},{x:500,y:340,w:150,h:20},
+            {x:350,y:200,w:100,h:20}
+        ],
+        cristais: [{x:200,y:280},{x:600,y:280},{x:400,y:140},{x:100,y:100}],
+        inimigos: [
+            {x:200,y:400,tipo:'patrulha',min:50,max:300},
+            {x:600,y:400,tipo:'patrulha',min:500,max:750},
+            {x:400,y:100,tipo:'perseguidor'}
+        ],
+        saida: {x:380, y:60, w:40, h:60}, spawn: {x:50, y:400}
+    },
+    { // Fase 5: Núcleo / Root (Boss Level)
+        nome: "5 - Núcleo", corFundo: "#330011",
+        paredes: [
+            {x:0,y:460,w:800,h:40},{x:0,y:0,w:20,h:500},{x:780,y:0,w:20,h:500},
+            {x:200,y:360,w:400,h:20}
+        ],
+        cristais: [{x:150,y:300},{x:650,y:300},{x:400,y:250},{x:400,y:100}],
+        inimigos: [
+            {x:250,y:200,tipo:'patrulha',min:100,max:700},
+            {x:500,y:150,tipo:'patrulha',min:100,max:700},
+            {x:400,y:300,tipo:'perseguidor'}
+        ],
+        saida: {x:380, y:380, w:40, h:60}, spawn: {x:50, y:400} // Saída no chão
+    }
+];
+
+// ================= ESTADO DA FASE ATUAL =================
+let player = new Jogador(0, 0);
+let paredesAtuais = [], cristaisAtuais = [], inimigosAtuais = [], saidaAtual = null;
+let tempoGlobal = 0;
+
+// ================= FUNÇÕES DE CONTROLE =================
+function carregarFase(index) {
+    let dados = fases[index];
+    document.getElementById('ui-fase').innerText = dados.nome;
+    
+    paredesAtuais = dados.paredes.map(p => new Entidade(p.x, p.y, p.w, p.h));
+    cristaisAtuais = dados.cristais.map(c => new Cristal(c.x, c.y));
+    inimigosAtuais = dados.inimigos.map(i => new Inimigo(i.x, i.y, i.tipo, i.min, i.max));
+    saidaAtual = new Entidade(dados.saida.x, dados.saida.y, dados.saida.w, dados.saida.h);
+    
+    player.x = dados.spawn.x;
+    player.y = dados.spawn.y;
+    player.vx = 0; player.vy = 0;
+    player.rastro = [];
+    
+    atualizarHUD();
+}
+
+function atualizarHUD() {
+    let coletados = cristaisAtuais.filter(c => c.coletado).length;
+    document.getElementById('ui-dados').innerText = `${coletados}/${cristaisAtuais.length}`;
+    document.getElementById('ui-vidas').innerText = vidas;
+}
+
+function reiniciarJogo() {
+    faseAtual = 0;
+    vidas = 3;
+    estadoJogo = 'jogando';
+    document.getElementById('msg').innerText = "Sistema reiniciado. Colete os dados!";
+    document.getElementById('msg').style.color = "#f0f";
+    carregarFase(0);
+}
+
+// ================= LOOP DE ATUALIZAÇÃO =================
+function atualizar() {
+    tempoGlobal += 16; // ~60fps
+
+    if (estadoJogo === 'gameover' || estadoJogo === 'vitoria') {
+        if (teclas['KeyR']) reiniciarJogo();
+        return;
+    }
+
+    if (estadoJogo === 'transicao') {
+        transicaoTimer--;
+        if (transicaoTimer <= 0) {
+            estadoJogo = 'jogando';
+            carregarFase(faseAtual);
+        }
+        return;
+    }
+
+    player.atualizar(paredesAtuais, faseAtual);
+
+    // Inimigos e Colisão de Dano
+    for (let ini of inimigosAtuais) {
+        ini.atualizar(player);
+        if (player.colide(ini)) {
+            perderVida();
+            return;
+        }
+    }
+
+    // Coletar Cristais
+    for (let c of cristaisAtuais) {
+        if (!c.coletado && player.colide(c)) {
+            c.coletado = true;
+            atualizarHUD();
+        }
+    }
+
+    // Verificar Saída
+    let restantes = cristaisAtuais.filter(c => !c.coletado).length;
+    if (restantes === 0 && player.colide(saidaAtual)) {
+        if (faseAtual < fases.length - 1) {
+            faseAtual++;
+            estadoJogo = 'transicao';
+            transicaoTimer = 60; // 1 segundo de pausa
+            document.getElementById('msg').innerText = "SETOR DESBLOQUEADO. AVANÇANDO...";
+            document.getElementById('msg').style.color = "#0f0";
+        } else {
+            estadoJogo = 'vitoria';
+            document.getElementById('msg').innerText = "SISTEMA TOTALMENTE RESTAURADO.";
+            document.getElementById('msg').style.color = "#0f0";
+        }
+    }
+}
+
+function perderVida() {
+    vidas--;
+    atualizarHUD();
+    if (vidas <= 0) {
+        estadoJogo = 'gameover';
+        document.getElementById('msg').innerText = "SISTEMA CORROMPIDO. Pressione R para reiniciar.";
+        document.getElementById('msg').style.color = "#f00";
+    } else {
+        // Respawn
+        let spawn = fases[faseAtual].spawn;
+        player.x = spawn.x; player.y = spawn.y;
+        player.vx = 0; player.vy = 0; player.rastro = [];
+        document.getElementById('msg').innerText = "DANO DETECTADO! INTEGRIDADE REDUZIDA.";
+        document.getElementById('msg').style.color = "#f00";
+    }
+}
+
+// ================= RENDERIZAÇÃO GRÁFICA =================
+function desenhar() {
+    // Fundo com Cor da Fase
+    ctx.fillStyle = fases[faseAtual].corFundo;
+    ctx.fillRect(0, 0, W, H);
+
+    // Grade de fundo (Estilo Terminal)
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.03)';
+    ctx.lineWidth = 1;
+    for (let i = 0; i < W; i += 40) { ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, H); ctx.stroke(); }
+    for (let i = 0; i < H; i += 40) { ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(W, i); ctx.stroke(); }
+
+    // Paredes
+    ctx.shadowBlur = 0;
+    for (let p of paredesAtuais) {
+        ctx.fillStyle = '#1a1a1a';
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+        ctx.strokeStyle = '#333';
+        ctx.strokeRect(p.x, p.y, p.w, p.h);
+    }
+
+    // Portal de Saída (Animado)
+    if (saidaAtual) {
+        let pulse = 0.5 + 0.5 * Math.sin(tempoGlobal / 150);
+        ctx.shadowColor = '#0f0';
+        ctx.shadowBlur = 20 * pulse;
+        ctx.fillStyle = `rgba(0, 255, 0, ${0.5 + pulse * 0.5})`;
+        ctx.fillRect(saidaAtual.x, saidaAtual.y, saidaAtual.w, saidaAtual.h);
+        
+        ctx.fillStyle = '#000';
+        ctx.font = '12px Share Tech Mono';
+        ctx.textAlign = 'center';
+        ctx.fillText('ROOT', saidaAtual.x + saidaAtual.w/2, saidaAtual.y + saidaAtual.h/2 + 4);
+        ctx.textAlign = 'left';
+    }
+
+    // Entidades
+    for (let c of cristaisAtuais) c.desenhar(tempoGlobal);
+    for (let i of inimigosAtuais) i.desenhar();
+    
+    ctx.shadowBlur = 0;
+    player.desenhar();
+
+    // Overlays de Estado
+    if (estadoJogo === 'transicao') {
+        ctx.fillStyle = 'rgba(0,0,0,0.8)';
+        ctx.fillRect(0, 0, W, H);
+    }
+
+    if (estadoJogo === 'gameover' || estadoJogo === 'vitoria') {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.85)';
+        ctx.fillRect(0, 0, W, H);
+        
+        ctx.textAlign = 'center';
+        ctx.font = 'bold 50px Share Tech Mono';
+        ctx.shadowBlur = 20;
+        
+        if (estadoJogo === 'vitoria') {
+            ctx.fillStyle = '#0f0'; ctx.shadowColor = '#0f0';
+            ctx.fillText("VITÓRIA", W/2, H/2 - 20);
+            ctx.font = '20px Share Tech Mono'; ctx.fillStyle = '#fff'; ctx.shadowBlur = 0;
+            ctx.fillText("O sistema foi purificado.", W/2, H/2 + 30);
+        } else {
+            ctx.fillStyle = '#f00'; ctx.shadowColor = '#f00';
+            ctx.fillText("GAME OVER", W/2, H/2 - 20);
+            ctx.font = '20px Share Tech Mono'; ctx.fillStyle = '#fff'; ctx.shadowBlur = 0;
+            ctx.fillText("A máquina foi infectada.", W/2, H/2 + 30);
+        }
+        
+        ctx.font = '16px Share Tech Mono'; ctx.fillStyle = '#aaa';
+        ctx.fillText("[ PRESSIONE 'R' PARA REINICIAR ]", W/2, H/2 + 80);
+        ctx.textAlign = 'left';
+    }
+}
+
+// ================= INICIALIZAÇÃO E LOOP =================
+window.addEventListener('keydown', e => {
+    teclas[e.code] = true;
+    if (e.code === 'Space') e.preventDefault(); // Evita rolar a tela
+});
+window.addEventListener('keyup', e => teclas[e.code] = false);
+
+function gameLoop() {
+    atualizar();
+    desenhar();
+    requestAnimationFrame(gameLoop);
+}
+
+// Start
+carregarFase(0);
+gameLoop();
+</script>
+</body>
+</html>
